@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary: #0A0A0F;
+  --bg-secondary: #12121A;
+  --bg-tertiary: #1A1A28;
+  --surface-glass: rgba(255, 255, 255, 0.04);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #F0EDE8;
+  --text-secondary: #8A8690;
+  --text-tertiary: #5A5660;
+  --accent-primary: #C8A87C;
+  --accent-secondary: #7C9CA8;
+  --accent-danger: #C87C7C;
+  --accent-success: #7CC88A;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: Inter, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
