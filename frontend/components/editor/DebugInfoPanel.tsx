@@ -40,7 +40,7 @@ export function DebugInfoPanel({ editId }: DebugInfoPanelProps) {
           <div key={index} className='rounded-md border border-white/10 p-2'>
             <p>{item.timestamp}</p>
             <p>
-              v{item.beforeVersion ?? '-'} -> v{item.afterVersion} | {item.durationMs}ms
+              v{item.beforeVersion ?? '-'} {'->'} v{item.afterVersion} | {item.durationMs}ms
             </p>
           </div>
         ))}

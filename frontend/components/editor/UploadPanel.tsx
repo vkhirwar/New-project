@@ -1,12 +1,15 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { completeUpload, getPartUploadUrl, initUpload } from '@/lib/api';
+import { useEffect, useMemo, useState } from 'react';
+import { completeUpload, getPartUploadUrl, getProject, initUpload } from '@/lib/api';
+import { API_BASE } from '@/lib/api';
 import { useSSE } from '@/hooks/useSSE';
 
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm', 'avi'];
 const SUPPORTED_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1', 'mpeg4']);
+const PROCESSING_POLL_INTERVAL_MS = 2000;
+const PROCESSING_TIMEOUT_MS = 5 * 60 * 1000;
 
 interface UploadPanelProps {
   projectId: string;
@@ -76,79 +79,164 @@ async function uploadChunkWithRetry(url: string, chunk: Blob, maxRetries = 3): P
 }
 
 export function UploadPanel({ projectId }: UploadPanelProps) {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [processingMessage, setProcessingMessage] = useState('');
+  const [activeFileName, setActiveFileName] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStartedAt, setProcessingStartedAt] = useState<number | null>(null);
 
   useSSE({
-    url: `${process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:8000'}/api/projects/${projectId}/source/status`,
+    url: `${API_BASE}/api/projects/${projectId}/source/status`,
     enabled: isProcessing,
     onMessage: (payload) => {
       const data = payload as { message?: string; status?: string };
       setProcessingMessage(data.message ?? 'Processing...');
       if (data.status === 'ready') {
         setIsProcessing(false);
+        setProcessingStartedAt(null);
       }
     },
   });
 
+  useEffect(() => {
+    if (!isProcessing || processingStartedAt === null) return;
+
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const pollStatus = async () => {
+      if (cancelled) return;
+      try {
+        const project = await getProject(projectId);
+        const status = project?.sourceVideo?.status;
+        if (status === 'ready') {
+          setProcessingMessage('Source ready');
+          setIsProcessing(false);
+          setProcessingStartedAt(null);
+          return;
+        }
+        if (status === 'failed') {
+          setError('Source processing failed. Please retry upload.');
+          setIsProcessing(false);
+          setProcessingStartedAt(null);
+          return;
+        }
+      } catch {
+        // Keep waiting; SSE may still provide progress events.
+      }
+
+      if (Date.now() - processingStartedAt >= PROCESSING_TIMEOUT_MS) {
+        setError('Processing is taking longer than expected. Please refresh and check source status.');
+        setIsProcessing(false);
+        setProcessingStartedAt(null);
+        return;
+      }
+
+      timer = window.setTimeout(pollStatus, PROCESSING_POLL_INTERVAL_MS);
+    };
+
+    timer = window.setTimeout(pollStatus, PROCESSING_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [isProcessing, processingStartedAt, projectId]);
+
   const progressLabel = useMemo(() => {
-    if (uploading) return `Uploading... ${uploadProgress.toFixed(0)}%`;
+    if (uploading) {
+      if (activeFileName) {
+        return `Uploading ${activeFileName}... ${uploadProgress.toFixed(0)}%`;
+      }
+      return `Uploading... ${uploadProgress.toFixed(0)}%`;
+    }
     if (isProcessing) return processingMessage || 'Processing source...';
     return 'Ready';
-  }, [isProcessing, processingMessage, uploadProgress, uploading]);
+  }, [activeFileName, isProcessing, processingMessage, uploadProgress, uploading]);
 
   async function handleUpload() {
-    if (!file || uploading || isProcessing) return;
+    if (files.length === 0 || uploading || isProcessing) return;
 
     setError(null);
     setUploading(true);
     setUploadProgress(0);
 
     try {
-      const ext = extensionOf(file);
-      if (!ALLOWED_EXTENSIONS.includes(ext)) {
-        throw new Error(`Unsupported file format .${ext}. Supported formats: ${ALLOWED_EXTENSIONS.join(', ')}`);
+      const totalFiles = files.length;
+      const failedFiles: string[] = [];
+      let requiresProcessing = false;
+
+      for (let fileIndex = 0; fileIndex < totalFiles; fileIndex += 1) {
+        const file = files[fileIndex];
+        setActiveFileName(file.name);
+
+        try {
+          const ext = extensionOf(file);
+          if (!ALLOWED_EXTENSIONS.includes(ext)) {
+            throw new Error(`Unsupported file format .${ext}. Supported formats: ${ALLOWED_EXTENSIONS.join(', ')}`);
+          }
+          if (file.size > MAX_BYTES) {
+            throw new Error('File exceeds the 2GB limit');
+          }
+
+          const mediaInfo = await getMediaInfo(file);
+          if (mediaInfo.codec && !SUPPORTED_VIDEO_CODECS.has(mediaInfo.codec)) {
+            throw new Error(`This file uses the ${mediaInfo.codec.toUpperCase()} codec which we don't support yet`);
+          }
+
+          const init = await initUpload(projectId, file.name, file.size);
+          const parts: Array<{ ETag: string; PartNumber: number }> = [];
+
+          for (let part = 1; part <= init.partsCount; part += 1) {
+            const partStart = (part - 1) * init.chunkSize;
+            const partEnd = Math.min(partStart + init.chunkSize, file.size);
+            const chunk = file.slice(partStart, partEnd);
+            const url = await getPartUploadUrl(projectId, init.sessionId, part);
+            const eTag = await uploadChunkWithRetry(url, chunk, 3);
+            parts.push({ ETag: eTag, PartNumber: part });
+            const fileProgress = part / init.partsCount;
+            const totalProgress = ((fileIndex + fileProgress) / totalFiles) * 100;
+            setUploadProgress(totalProgress);
+          }
+
+          const completion = await completeUpload(projectId, {
+            sessionId: init.sessionId,
+            parts,
+            duration: mediaInfo.duration ?? 0,
+            resolutionW: mediaInfo.width ?? 1920,
+            resolutionH: mediaInfo.height ?? 1080,
+            fps: mediaInfo.fps ?? 30,
+            codec: mediaInfo.codec,
+          });
+          requiresProcessing = requiresProcessing || !completion.immediateReady;
+
+          setUploadProgress(((fileIndex + 1) / totalFiles) * 100);
+        } catch (fileError) {
+          const detail = fileError instanceof Error ? fileError.message : 'upload failed';
+          failedFiles.push(`${file.name} (${detail})`);
+        }
       }
-      if (file.size > MAX_BYTES) {
-        throw new Error('File exceeds the 2GB limit');
+
+      if (failedFiles.length > 0) {
+        throw new Error(`Failed to upload: ${failedFiles.join(', ')}`);
       }
 
-      const mediaInfo = await getMediaInfo(file);
-      if (mediaInfo.codec && !SUPPORTED_VIDEO_CODECS.has(mediaInfo.codec)) {
-        throw new Error(`This file uses the ${mediaInfo.codec.toUpperCase()} codec which we don't support yet`);
+      setFiles([]);
+      setActiveFileName(null);
+      if (requiresProcessing) {
+        setProcessingMessage('Processing source...');
+        setProcessingStartedAt(Date.now());
+      } else {
+        setProcessingMessage('Source ready');
+        setProcessingStartedAt(null);
       }
-
-      const init = await initUpload(projectId, file.name, file.size);
-      const parts: Array<{ ETag: string; PartNumber: number }> = [];
-
-      for (let part = 1; part <= init.partsCount; part += 1) {
-        const partStart = (part - 1) * init.chunkSize;
-        const partEnd = Math.min(partStart + init.chunkSize, file.size);
-        const chunk = file.slice(partStart, partEnd);
-        const url = await getPartUploadUrl(projectId, init.sessionId, part);
-        const eTag = await uploadChunkWithRetry(url, chunk, 3);
-        parts.push({ ETag: eTag, PartNumber: part });
-        setUploadProgress((part / init.partsCount) * 100);
-      }
-
-      await completeUpload(projectId, {
-        sessionId: init.sessionId,
-        parts,
-        duration: mediaInfo.duration ?? 0,
-        resolutionW: mediaInfo.width ?? 1920,
-        resolutionH: mediaInfo.height ?? 1080,
-        fps: mediaInfo.fps ?? 30,
-        codec: mediaInfo.codec,
-      });
-
-      setIsProcessing(true);
+      setIsProcessing(requiresProcessing);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
+      setActiveFileName(null);
       setUploading(false);
     }
   }
@@ -160,15 +248,17 @@ export function UploadPanel({ projectId }: UploadPanelProps) {
 
       <input
         type='file'
+        multiple
         accept='.mp4,.mov,.mkv,.webm,.avi'
         className='mt-4 block w-full text-sm'
-        onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
         disabled={uploading || isProcessing}
       />
+      {files.length > 0 && <p className='mt-2 text-xs text-textSecondary'>{files.length} file(s) selected</p>}
 
       <button
         className='mt-4 rounded-md bg-accentPrimary px-4 py-2 font-semibold text-black disabled:opacity-50'
-        disabled={!file || uploading || isProcessing}
+        disabled={files.length === 0 || uploading || isProcessing}
         onClick={handleUpload}
       >
         {uploading ? 'Uploading...' : 'Start Upload'}

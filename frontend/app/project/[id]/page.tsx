@@ -140,7 +140,12 @@ export default function ProjectPage({ params }: ProjectPageProps) {
 
       <div className='mt-8 grid grid-cols-1 gap-5 lg:grid-cols-2'>
         <VideoPreview onRetryInvalid={() => editMutation.reset()} />
-        <EditControls disabled={busy} onGenerate={async (prompt) => editMutation.mutateAsync(prompt)} />
+        <EditControls
+          disabled={busy}
+          onGenerate={async (prompt) => {
+            await editMutation.mutateAsync(prompt);
+          }}
+        />
       </div>
 
       <div className='mt-5'>
@@ -154,7 +159,9 @@ export default function ProjectPage({ params }: ProjectPageProps) {
       <div className='mt-5'>
         <RefinementPanel
           disabled={busy || !activeEditId}
-          onApply={async (operation, prompt) => refineMutation.mutateAsync({ operation, prompt })}
+          onApply={async (operation, prompt) => {
+            await refineMutation.mutateAsync({ operation, prompt });
+          }}
         />
       </div>
 

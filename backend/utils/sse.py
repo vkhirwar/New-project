@@ -7,15 +7,27 @@ from backend.config import get_settings
 
 def publish_progress(channel: str, payload: dict) -> None:
     settings = get_settings()
-    client = redis.from_url(settings.redis_url, decode_responses=True)
-    client.publish(channel, json.dumps(payload))
+    try:
+        client = redis.from_url(settings.redis_url, decode_responses=True)
+        client.publish(channel, json.dumps(payload))
+    except Exception:
+        # Local/dev fallback when Redis is not available.
+        return
 
 
 async def sse_stream(channel: str) -> AsyncGenerator[str, None]:
     settings = get_settings()
-    client = redis.from_url(settings.redis_url, decode_responses=True)
-    pubsub = client.pubsub(ignore_subscribe_messages=True)
-    pubsub.subscribe(channel)
+    pubsub = None
+    try:
+        client = redis.from_url(settings.redis_url, decode_responses=True)
+        pubsub = client.pubsub(ignore_subscribe_messages=True)
+        pubsub.subscribe(channel)
+    except Exception:
+        # Degraded mode: still keep SSE stream alive with heartbeats.
+        while True:
+            yield 'event: heartbeat\\ndata: {"degraded":"redis_unavailable"}\\n\\n'
+            await asyncio.sleep(1.0)
+
     try:
         while True:
             message = pubsub.get_message(timeout=1.0)
@@ -25,4 +37,5 @@ async def sse_stream(channel: str) -> AsyncGenerator[str, None]:
                 yield 'event: heartbeat\\ndata: {}\\n\\n'
             await asyncio.sleep(0.5)
     finally:
-        pubsub.close()
+        if pubsub is not None:
+            pubsub.close()

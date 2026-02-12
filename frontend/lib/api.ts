@@ -1,6 +1,7 @@
 import { EditState } from '@/types';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://127.0.0.1:8000';
+// Permanent networking model: browser always calls same-origin /api proxy.
+const API_BASE = '';
 
 interface ApiErrorBody {
   error: string;
@@ -31,7 +32,7 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
       },
     });
   } catch {
-    throw new Error(`Cannot reach API at ${API_BASE}. Make sure backend is running.`);
+    throw new Error('Cannot reach application API proxy at /api. Make sure frontend server is running.');
   }
 
   if (!response.ok) {
@@ -75,7 +76,7 @@ export async function completeUpload(projectId: string, payload: {
   fps: number;
   codec?: string;
 }) {
-  return request<{ sourceVideoId: string; processingJobId: string }>(`/api/projects/${projectId}/upload/complete`, {
+  return request<{ sourceVideoId: string; processingJobId: string; immediateReady: boolean }>(`/api/projects/${projectId}/upload/complete`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });

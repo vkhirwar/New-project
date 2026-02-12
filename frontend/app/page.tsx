@@ -19,8 +19,8 @@ export default function HomePage() {
       router.push(`/project/${project.id}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Project creation failed';
-      if (message.includes('Cannot reach API')) {
-        setError(`${message} (expected http://127.0.0.1:8000)`);
+      if (message.includes('Cannot reach application API proxy')) {
+        setError(`${message} (expected same-origin /api route)`);
       } else {
         setError(message);
       }

@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException as FastAPIHTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import OperationalError
 
 from backend.routes.projects import router as projects_router
 from backend.routes.edits import router as edits_router
@@ -63,6 +64,17 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
                 'code': 'ASSERT_FAIL',
                 'details': str(exc),
                 'retryable': False,
+            },
+        )
+
+    if isinstance(exc, OperationalError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                'error': 'Database is unavailable',
+                'code': 'DATABASE_UNAVAILABLE',
+                'details': str(exc),
+                'retryable': True,
             },
         )
 
